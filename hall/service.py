@@ -44,10 +44,11 @@ import re
 import secrets
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .db import Database, utc_now
+from .db import Database, utc_now, utc_now_dt
 from .errors import (
     Conflict,
     Forbidden,
@@ -56,6 +57,7 @@ from .errors import (
     Unauthorized,
     ValidationError,
 )
+from .ticketing import TicketingMixin
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$")
 ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -151,11 +153,17 @@ class _Reject(Exception):
 # ---------------------------------------------------------------------------
 
 
-class HallService:
-    """空展馆起步：屏位与代理都通过展控接口显式注册。"""
+class HallService(TicketingMixin):
+    """空展馆起步：屏位与代理都通过展控接口显式注册。
 
-    def __init__(self, db_path: str | Path) -> None:
+    售票（场次/座位/保留/订单）通过 ``TicketingMixin`` 并入，共用同一数据库
+    与串行化写入路径。``clock`` 可注入，测试可借此推进到期时间；默认取真实
+    UTC 时间。
+    """
+
+    def __init__(self, db_path: str | Path, clock: Callable[[], datetime] | None = None) -> None:
         self.db = Database(db_path)
+        self._clock = clock or utc_now_dt
 
     def close(self) -> None:
         self.db.close()

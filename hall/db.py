@@ -109,9 +109,84 @@ CREATE TABLE IF NOT EXISTS stale_ack (
     received_at TEXT NOT NULL
 );
 
+-- =====================================================================
+-- 团体售票：场次、座位、保留、订单
+-- =====================================================================
+
+-- 一幕展演只对应一个售票场次（show_id 唯一）；场次各自管理座位。
+CREATE TABLE IF NOT EXISTS ticket_session (
+    session_id TEXT PRIMARY KEY,
+    show_id    TEXT NOT NULL UNIQUE REFERENCES show(show_id),
+    title      TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- 固定座位布局：按区域 (zone)、排段 (row_section)、段内顺序 (ordinal) 标明。
+-- 过道两侧是不同的排段，因此连续落座要求同一排段内 ordinal 连续。
+-- blocked 是工作人员因设施问题持久封闭的座位；它是唯一持久化的"不可用"位，
+-- 已出票座位由 order_seat 表达，保留不占用具体座位。
+CREATE TABLE IF NOT EXISTS seat (
+    session_id  TEXT NOT NULL REFERENCES ticket_session(session_id),
+    seat_id     TEXT NOT NULL,
+    zone        TEXT NOT NULL,
+    row_section TEXT NOT NULL,
+    ordinal     INTEGER NOT NULL,
+    accessible  INTEGER NOT NULL DEFAULT 0,
+    blocked     INTEGER NOT NULL DEFAULT 0,
+    blocked_at  TEXT,
+    PRIMARY KEY (session_id, seat_id),
+    UNIQUE (session_id, zone, row_section, ordinal)
+);
+
+-- 保留：只承诺"能安排"，不承诺座号。到期后未出票即失效、不再占座。
+CREATE TABLE IF NOT EXISTS hold (
+    hold_id          TEXT PRIMARY KEY,
+    session_id       TEXT NOT NULL REFERENCES ticket_session(session_id),
+    party_size       INTEGER NOT NULL,
+    zones_json       TEXT NOT NULL,
+    needs_accessible INTEGER NOT NULL DEFAULT 0,
+    status           TEXT NOT NULL
+                     CHECK (status IN ('held', 'ticketed', 'cancelled', 'expired')),
+    created_at       TEXT NOT NULL,
+    expires_at       TEXT NOT NULL
+);
+
+-- 订单：确认付款时为保留出票，座号一经出票不可挪动。
+-- ticket_request_id / checkin_request_id 是成功请求号（唯一），用于幂等重试；
+-- 只在成功时写入，被拒的请求不消耗请求号。
+CREATE TABLE IF NOT EXISTS ticket_order (
+    order_id           TEXT PRIMARY KEY,
+    hold_id            TEXT NOT NULL UNIQUE REFERENCES hold(hold_id),
+    session_id         TEXT NOT NULL REFERENCES ticket_session(session_id),
+    party_size         INTEGER NOT NULL,
+    status             TEXT NOT NULL
+                       CHECK (status IN ('ticketed', 'cancelled', 'checked_in')),
+    seats_json         TEXT NOT NULL,
+    ticket_request_id  TEXT UNIQUE,
+    ticket_result_json TEXT,
+    created_at         TEXT NOT NULL,
+    cancelled_at       TEXT,
+    checked_in_at      TEXT,
+    checkin_request_id TEXT UNIQUE,
+    checkin_result_json TEXT,
+    checkin_entrance   TEXT
+);
+
+-- 当前占用座位的订单座位。取消订单时删除这些行以释放座位；
+-- (session_id, seat_id) 为主键保证一票一座、不会双重出票。
+CREATE TABLE IF NOT EXISTS order_seat (
+    order_id   TEXT NOT NULL REFERENCES ticket_order(order_id),
+    session_id TEXT NOT NULL,
+    seat_id    TEXT NOT NULL,
+    PRIMARY KEY (session_id, seat_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_show_status ON show(status);
 CREATE INDEX IF NOT EXISTS idx_prep_lookup
     ON prep_ack(show_id, screen_id, agent_id, binding_gen, selection_version);
+CREATE INDEX IF NOT EXISTS idx_hold_session_status ON hold(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_order_session ON ticket_order(session_id);
+CREATE INDEX IF NOT EXISTS idx_order_seat_order ON order_seat(order_id);
 """
 
 META_DEFAULTS = {
@@ -121,8 +196,17 @@ META_DEFAULTS = {
 }
 
 
+def format_dt(value: datetime) -> str:
+    """固定长度、可按字典序比较的 UTC 时间戳（毫秒精度 + Z）。"""
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def utc_now_dt() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return format_dt(utc_now_dt())
 
 
 class Database:

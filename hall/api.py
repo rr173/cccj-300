@@ -78,13 +78,53 @@ class AppliedAckIn(StrictModel):
     binding_gen: int = Field(ge=1)
 
 
+# -- 售票 ---------------------------------------------------------------
+
+
+class RowSectionIn(StrictModel):
+    row_section: str
+    seats: int = Field(ge=1)
+    accessible_ordinals: list[int] = Field(default_factory=list)
+
+
+class ZoneIn(StrictModel):
+    zone: str
+    row_sections: list[RowSectionIn]
+
+
+class TicketSessionCreate(StrictModel):
+    show_id: str
+    title: str
+    zones: list[ZoneIn]
+
+
+class HoldCreate(StrictModel):
+    party_size: int = Field(ge=1)
+    zones: list[str]
+    needs_accessible: bool = False
+    hold_seconds: int = Field(ge=1)
+
+
+class SeatsIn(StrictModel):
+    seat_ids: list[str]
+
+
+class IssueIn(StrictModel):
+    request_id: str
+
+
+class CheckInIn(StrictModel):
+    request_id: str
+    entrance: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # 应用工厂
 # ---------------------------------------------------------------------------
 
 
-def create_app(db_path: str) -> FastAPI:
-    service = HallService(db_path)
+def create_app(db_path: str, clock: Any = None) -> FastAPI:
+    service = HallService(db_path, clock=clock)
     app = FastAPI(
         title="展馆多屏控台",
         version="1.0.0",
@@ -265,6 +305,111 @@ def create_app(db_path: str) -> FastAPI:
         svc: Annotated[HallService, Depends(get_service)],
     ) -> dict[str, Any]:
         return {"stale_acks": svc.list_stale_acks()}
+
+    # -- 展控：售票场次与座位布局 ----------------------------------------
+
+    @app.post("/api/admin/ticket-sessions", status_code=201)
+    def create_ticket_session(
+        body: TicketSessionCreate,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.create_ticket_session(body.model_dump())
+
+    @app.get("/api/admin/ticket-sessions")
+    def list_ticket_sessions(
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return {"sessions": svc.list_ticket_sessions()}
+
+    @app.get("/api/admin/ticket-sessions/{session_id}")
+    def get_ticket_session(
+        session_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.get_ticket_session(session_id)
+
+    # -- 展控：团体保留 ---------------------------------------------------
+
+    @app.post("/api/admin/ticket-sessions/{session_id}/holds", status_code=201)
+    def create_hold(
+        session_id: str,
+        body: HoldCreate,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.create_hold(session_id, body.model_dump())
+
+    @app.get("/api/admin/ticket-sessions/{session_id}/holds")
+    def list_holds(
+        session_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.list_holds(session_id)
+
+    # -- 展控：临时封座 / 恢复 -------------------------------------------
+
+    @app.post("/api/admin/ticket-sessions/{session_id}/seats/block")
+    def block_seats(
+        session_id: str,
+        body: SeatsIn,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.change_seats(session_id, body.model_dump(), block=True)
+
+    @app.post("/api/admin/ticket-sessions/{session_id}/seats/restore")
+    def restore_seats(
+        session_id: str,
+        body: SeatsIn,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.change_seats(session_id, body.model_dump(), block=False)
+
+    # -- 付款确认出票 -----------------------------------------------------
+
+    @app.post("/api/tickets/holds/{hold_id}/issue", status_code=201)
+    def issue_tickets(
+        hold_id: str,
+        body: IssueIn,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.issue_tickets(hold_id, body.model_dump())
+
+    # -- 订单：查询 / 取消 / 验票 ----------------------------------------
+
+    @app.get("/api/admin/ticket-sessions/{session_id}/orders")
+    def list_orders(
+        session_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.list_orders(session_id)
+
+    @app.get("/api/orders/{order_id}")
+    def get_order(
+        order_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.get_order(order_id)
+
+    @app.post("/api/orders/{order_id}/cancel")
+    def cancel_order(
+        order_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.cancel_order(order_id)
+
+    @app.get("/api/admin/ticket-sessions/{session_id}/checkin-gate")
+    def checkin_gate(
+        session_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.checkin_gate(session_id)
+
+    @app.post("/api/checkin/{order_id}")
+    def check_in(
+        order_id: str,
+        body: CheckInIn,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.check_in(order_id, body.model_dump())
 
     # -- 代理 ------------------------------------------------------------
 
