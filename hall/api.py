@@ -702,6 +702,616 @@ def create_app(db_path: str, clock: Any = None) -> FastAPI:
     ) -> dict[str, Any]:
         return svc.list_exchange_settlements(session_id=session_id)
 
+    @app.get("/api/orders/{order_id}/labels")
+    @app.get("/api/tickets/{order_id}/labels")
+    @app.get("/api/checkin/{order_id}/labels")
+    def order_labels(
+        order_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        order = svc.get_order(order_id)
+        labels = order.get("labels") or []
+        return {
+            "order_id": order_id,
+            "labels": labels,
+            "anonymous_labels": labels,
+            "members": order.get("members", []),
+            "count": len(labels),
+        }
+
+    # -- 匿名在场人员 / 离馆 / 空馆基线 ----------------------------------
+
+    @app.post("/api/hall/empty-confirmation", status_code=201)
+    @app.post("/api/hall/empty-confirm")
+    @app.post("/api/hall/confirm-empty")
+    @app.post("/api/hall/empty")
+    @app.post("/api/hall/clear")
+    @app.post("/api/empty-hall")
+    @app.post("/api/empty-hall/confirm")
+    @app.post("/api/empty-hall-confirmations", status_code=201)
+    @app.post("/api/hall-clearances", status_code=201)
+    @app.post("/api/admin/empty-hall-confirmations", status_code=201)
+    @app.post("/api/admin/hall-clearances", status_code=201)
+    @app.post("/api/admin/hall/empty-confirmation", status_code=201)
+    @app.post("/api/admin/hall/confirm-empty")
+    @app.post("/api/admin/hall/empty")
+    @app.post("/api/admin/hall/clear")
+    @app.post("/api/admin/empty-hall")
+    @app.post("/api/admin/empty-hall/confirm")
+    @app.post("/api/evacuation/empty-hall")
+    @app.post("/api/evacuations/empty-hall/confirm")
+    @app.post("/api/evacuations/empty-hall-confirmation")
+    def confirm_empty_hall(
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.confirm_empty_hall(payload or {})
+
+    @app.get("/api/hall/empty-status")
+    @app.get("/api/hall/empty")
+    @app.get("/api/empty-hall")
+    @app.get("/api/admin/empty-hall")
+    @app.get("/api/admin/hall/empty-status")
+    def empty_hall_status(
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.empty_hall_status()
+
+    @app.get("/api/persons")
+    @app.get("/api/people")
+    @app.get("/api/labels")
+    @app.get("/api/presence")
+    @app.get("/api/inside")
+    @app.get("/api/admin/persons")
+    @app.get("/api/admin/people")
+    @app.get("/api/admin/labels")
+    @app.get("/api/admin/presence")
+    @app.get("/api/admin/inside")
+    def list_persons(
+        svc: Annotated[HallService, Depends(get_service)],
+        status: str | None = None,
+        inside: bool | None = None,
+    ) -> dict[str, Any]:
+        return svc.list_persons(status=status, inside_only=bool(inside))
+
+    @app.get("/api/persons/{label}")
+    @app.get("/api/people/{label}")
+    @app.get("/api/labels/{label}")
+    @app.get("/api/admin/persons/{label}")
+    @app.get("/api/admin/labels/{label}")
+    def get_person(
+        label: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.get_person(label)
+
+    @app.post("/api/persons/{label}/depart")
+    @app.post("/api/persons/{label}/departure")
+    @app.post("/api/persons/{label}/leave")
+    @app.post("/api/persons/{label}/checkout")
+    @app.post("/api/people/{label}/depart")
+    @app.post("/api/people/{label}/departure")
+    @app.post("/api/people/{label}/leave")
+    @app.post("/api/labels/{label}/depart")
+    @app.post("/api/labels/{label}/departure")
+    @app.post("/api/labels/{label}/leave")
+    @app.post("/api/departures/{label}")
+    @app.post("/api/departure/{label}")
+    @app.post("/api/checkout/{label}")
+    @app.post("/api/check-out/{label}")
+    @app.post("/api/leave/{label}")
+    @app.post("/api/admin/persons/{label}/depart")
+    @app.post("/api/admin/persons/{label}/departure")
+    @app.post("/api/admin/labels/{label}/depart")
+    def depart_person_by_path(
+        label: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.depart_person(label, payload or {})
+
+    @app.post("/api/departures")
+    @app.post("/api/departure")
+    @app.post("/api/persons/depart")
+    @app.post("/api/labels/depart")
+    @app.post("/api/checkout")
+    @app.post("/api/check-out")
+    @app.post("/api/admin/departures")
+    def depart_person_by_body(
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.depart_person(None, payload or {})
+
+    @app.post("/api/checkin/labels/{label}/depart")
+    @app.post("/api/checkin/labels/{label}/leave")
+    @app.post("/api/checkin/persons/{label}/depart")
+    def depart_checkin_alias(
+        label: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.depart_person(label, payload or {})
+
+    @app.get("/api/checkin/persons")
+    @app.get("/api/checkin/labels")
+    @app.get("/api/checkin/presence")
+    def checkin_presence_alias(
+        svc: Annotated[HallService, Depends(get_service)],
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        return svc.list_persons(status=status)
+
+    # -- 疏散清点：开启 / 列表 / 当前状态 ---------------------------------
+
+    @app.post("/api/evacuations", status_code=201)
+    @app.post("/api/evacuations/start", status_code=201)
+    @app.post("/api/evacuation", status_code=201)
+    @app.post("/api/evacuation/start", status_code=201)
+    @app.post("/api/admin/evacuations", status_code=201)
+    @app.post("/api/admin/evacuations/start", status_code=201)
+    @app.post("/api/admin/evacuation/start", status_code=201)
+    @app.post("/api/rollcalls", status_code=201)
+    @app.post("/api/rollcalls/start", status_code=201)
+    @app.post("/api/rollcall", status_code=201)
+    @app.post("/api/rollcall/start", status_code=201)
+    @app.post("/api/roll-calls", status_code=201)
+    @app.post("/api/roll-calls/start", status_code=201)
+    @app.post("/api/admin/roll-calls", status_code=201)
+    @app.post("/api/admin/roll-calls/start", status_code=201)
+    @app.post("/api/roll-call/start", status_code=201)
+    @app.post("/api/admin/rollcalls", status_code=201)
+    @app.post("/api/admin/rollcalls/start", status_code=201)
+    @app.post("/api/headcounts", status_code=201)
+    @app.post("/api/counts", status_code=201)
+    def start_rollcall(
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+    ) -> dict[str, Any]:
+        body = dict(payload or {})
+        if idempotency_key and not body.get("request_id"):
+            body["request_id"] = idempotency_key
+        return svc.start_rollcall(body)
+
+    @app.get("/api/evacuations")
+    @app.get("/api/admin/evacuations")
+    @app.get("/api/rollcalls")
+    @app.get("/api/roll-calls")
+    @app.get("/api/admin/rollcalls")
+    def list_rollcalls(
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.list_rollcalls()
+
+    # 注意：静态路径必须在 {rollcall_id} 之前注册。
+    @app.get("/api/evacuations/active")
+    @app.get("/api/evacuations/current")
+    @app.get("/api/evacuations/latest")
+    @app.get("/api/evacuation")
+    @app.get("/api/evacuation/active")
+    @app.get("/api/evacuation/current")
+    @app.get("/api/evacuation/status")
+    @app.get("/api/admin/evacuation")
+    @app.get("/api/admin/evacuations/active")
+    @app.get("/api/rollcalls/active")
+    @app.get("/api/rollcalls/current")
+    @app.get("/api/rollcall")
+    @app.get("/api/rollcall/current")
+    @app.get("/api/roll-call")
+    @app.get("/api/roll-calls/active")
+    def active_rollcall(
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        from .errors import NotFound as _NotFound
+
+        try:
+            detail = svc.active_rollcall()
+        except _NotFound:
+            # 没有进行中的清点：返回 200 + active=False，便于值班台轮询。
+            return {
+                "active": False,
+                "open": False,
+                "status": None,
+                "rollcall": None,
+                "evacuation": None,
+                "rollcall_id": None,
+                "evacuation_id": None,
+                "can_finish": False,
+                "assembly_points": [],
+                "points": [],
+                "people": [],
+                "persons": [],
+                "counts": {
+                    "total": 0,
+                    "confirmed": 0,
+                    "conflict": 0,
+                    "unreported": 0,
+                    "missing": 0,
+                },
+            }
+        detail["active"] = True
+        detail["rollcall"] = {
+            "rollcall_id": detail["rollcall_id"],
+            "status": detail["status"],
+        }
+        detail["evacuation"] = detail["rollcall"]
+        return detail
+
+    @app.get("/api/evacuations/{rollcall_id}")
+    @app.get("/api/admin/evacuations/{rollcall_id}")
+    @app.get("/api/rollcalls/{rollcall_id}")
+    @app.get("/api/roll-calls/{rollcall_id}")
+    @app.get("/api/admin/rollcalls/{rollcall_id}")
+    def get_rollcall(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.get_rollcall(rollcall_id)
+
+    @app.get("/api/evacuations/{rollcall_id}/conflicts")
+    @app.get("/api/rollcalls/{rollcall_id}/conflicts")
+    def list_conflicts(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        detail = svc.get_rollcall(rollcall_id)
+        conflicts = [p for p in detail["persons"] if p.get("in_conflict")]
+        return {
+            "rollcall_id": rollcall_id,
+            "conflicts": conflicts,
+            "people": conflicts,
+            "persons": conflicts,
+            "count": len(conflicts),
+        }
+
+    @app.get("/api/evacuations/{rollcall_id}/persons")
+    @app.get("/api/evacuations/{rollcall_id}/people")
+    @app.get("/api/evacuations/{rollcall_id}/roster")
+    @app.get("/api/rollcalls/{rollcall_id}/persons")
+    def roster_all(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        detail = svc.get_rollcall(rollcall_id)
+        return {
+            "rollcall_id": rollcall_id,
+            "people": detail["persons"],
+            "persons": detail["persons"],
+            "roster": detail["persons"],
+            "labels": detail["roster_labels"],
+            "count": len(detail["persons"]),
+        }
+
+    @app.get("/api/evacuations/{rollcall_id}/missing")
+    @app.get("/api/evacuations/{rollcall_id}/unreported")
+    @app.get("/api/rollcalls/{rollcall_id}/missing")
+    def roster_missing(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        detail = svc.get_rollcall(rollcall_id)
+        items = [p for p in detail["persons"] if p.get("unreported")]
+        return {
+            "rollcall_id": rollcall_id,
+            "missing": items,
+            "people": items,
+            "persons": items,
+            "labels": [p["label"] for p in items],
+            "count": len(items),
+        }
+
+    @app.get("/api/evacuations/{rollcall_id}/confirmed")
+    @app.get("/api/rollcalls/{rollcall_id}/confirmed")
+    def roster_confirmed(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        detail = svc.get_rollcall(rollcall_id)
+        items = [p for p in detail["persons"] if p.get("confirmed")]
+        return {
+            "rollcall_id": rollcall_id,
+            "confirmed_people": items,
+            "people": items,
+            "persons": items,
+            "labels": [p["label"] for p in items],
+            "count": len(items),
+        }
+
+    # -- 集合点追加 -------------------------------------------------------
+
+    @app.post("/api/evacuations/{rollcall_id}/points", status_code=201)
+    @app.post("/api/evacuations/{rollcall_id}/assembly-points", status_code=201)
+    @app.post("/api/evacuations/{rollcall_id}/muster-points", status_code=201)
+    @app.post("/api/rollcalls/{rollcall_id}/points", status_code=201)
+    @app.post("/api/roll-calls/{rollcall_id}/points", status_code=201)
+    def add_rollcall_point(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.add_rollcall_point(rollcall_id, payload or {})
+
+    @app.post("/api/evacuation/points", status_code=201)
+    @app.post("/api/evacuation/assembly-points", status_code=201)
+    def add_active_rollcall_point(
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.add_rollcall_point(None, payload or {})
+
+    # -- 报到回传：路径里带清点号与集合点 --------------------------------
+
+    _REPORT_TAILS = (
+        "reports",
+        "records",
+        "entries",
+        "checkins",
+        "check-ins",
+        "submissions",
+        "uploads",
+        "upload",
+        "sync",
+        "backfill",
+    )
+    _REPORT_PREFIXES = (
+        "/api/evacuations/{rollcall_id}/points/{point_ref}",
+        "/api/evacuations/{rollcall_id}/assembly-points/{point_ref}",
+        "/api/evacuations/{rollcall_id}/assembly_points/{point_ref}",
+        "/api/evacuations/{rollcall_id}/muster-points/{point_ref}",
+        "/api/evacuations/{rollcall_id}/rally-points/{point_ref}",
+        "/api/admin/evacuations/{rollcall_id}/points/{point_ref}",
+        "/api/admin/evacuations/{rollcall_id}/assembly-points/{point_ref}",
+        "/api/rollcalls/{rollcall_id}/points/{point_ref}",
+        "/api/rollcalls/{rollcall_id}/assembly-points/{point_ref}",
+        "/api/rollcalls/{rollcall_id}/muster-points/{point_ref}",
+        "/api/roll-calls/{rollcall_id}/points/{point_ref}",
+        "/api/roll-calls/{rollcall_id}/assembly-points/{point_ref}",
+        "/api/admin/rollcalls/{rollcall_id}/points/{point_ref}",
+        "/api/admin/rollcalls/{rollcall_id}/assembly-points/{point_ref}",
+        "/api/admin/roll-calls/{rollcall_id}/points/{point_ref}",
+        "/api/admin/roll-calls/{rollcall_id}/assembly-points/{point_ref}",
+    )
+    for _prefix in _REPORT_PREFIXES:
+        for _tail in _REPORT_TAILS:
+            @app.post(f"{_prefix}/{_tail}")
+            def _upload_report_route(
+                rollcall_id: str,
+                point_ref: str,
+                svc: Annotated[HallService, Depends(get_service)],
+                payload: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                return svc.upload_reports(rollcall_id, point_ref, payload or {})
+
+    # 单资源形态：.../report 与 .../reports/batch 等。
+    @app.post("/api/evacuations/{rollcall_id}/points/{point_ref}/report")
+    @app.post("/api/evacuations/{rollcall_id}/points/{point_ref}/reports/batch")
+    @app.post("/api/evacuations/{rollcall_id}/reports")
+    @app.post("/api/rollcalls/{rollcall_id}/reports")
+    def upload_reports_rc_only(
+        rollcall_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        point_ref: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = dict(payload or {})
+        return svc.upload_reports(rollcall_id, point_ref or body.get("point_id"), body)
+
+    # 当前清点（不带 id）的回传入口。
+    @app.post("/api/evacuation/points/{point_ref}/reports")
+    @app.post("/api/evacuation/assembly-points/{point_ref}/reports")
+    @app.post("/api/rollcall/points/{point_ref}/reports")
+    def upload_reports_active(
+        point_ref: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.upload_reports(None, point_ref, payload or {})
+
+    # 全局 / body 指定清点与集合点的回传入口。
+    @app.post("/api/reports")
+    @app.post("/api/rollcall-reports")
+    @app.post("/api/roll-call-reports")
+    @app.post("/api/assembly-reports")
+    @app.post("/api/muster-reports")
+    @app.post("/api/admin/reports")
+    @app.post("/api/admin/rollcall-reports")
+    def upload_reports_body(
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = payload or {}
+        return svc.upload_reports(
+            body.get("rollcall_id") or body.get("evacuation_id"),
+            body.get("point_id") or body.get("point"),
+            body,
+        )
+
+    # 仅凭全局 point_id 的集合点回传（生成的 point id 全局唯一）。
+    for _g_prefix in (
+        "/api/assembly-points/{point_ref}",
+        "/api/muster-points/{point_ref}",
+        "/api/rally-points/{point_ref}",
+        "/api/points/{point_ref}",
+    ):
+        for _g_tail in ("reports", "records", "entries", "checkins", "upload", "sync"):
+            _g_path = f"{_g_prefix}/{_g_tail}"
+
+            @app.post(_g_path)
+            def _global_point_report_route(
+                point_ref: str,
+                svc: Annotated[HallService, Depends(get_service)],
+                payload: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                body = dict(payload or {})
+                return svc.upload_reports(
+                    body.get("rollcall_id") or body.get("evacuation_id"),
+                    point_ref,
+                    body,
+                )
+
+        for _f_tail in ("final", "final-number", "final_number", "declare-final"):
+            @app.post(f"{_g_prefix}/{_f_tail}")
+            def _global_point_final_route(
+                point_ref: str,
+                svc: Annotated[HallService, Depends(get_service)],
+                payload: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                body = dict(payload or {})
+                return svc.declare_point_final(
+                    body.get("rollcall_id") or body.get("evacuation_id"),
+                    point_ref,
+                    body,
+                )
+
+    # -- 最终编号声明 -----------------------------------------------------
+
+    _FINAL_TAILS = (
+        "final-number",
+        "final_number",
+        "final-no",
+        "final",
+        "declare-final",
+        "finalize",
+        "complete-declaration",
+    )
+    for _prefix in _REPORT_PREFIXES:
+        for _tail in _FINAL_TAILS:
+            @app.post(f"{_prefix}/{_tail}")
+            @app.put(f"{_prefix}/{_tail}")
+            def _declare_final_route(
+                rollcall_id: str,
+                point_ref: str,
+                svc: Annotated[HallService, Depends(get_service)],
+                payload: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                body = dict(payload or {})
+                body.setdefault("declare_final_only", True)
+                return svc.declare_point_final(rollcall_id, point_ref, body)
+
+    @app.post("/api/evacuation/points/{point_ref}/final-number")
+    @app.post("/api/evacuation/points/{point_ref}/final")
+    @app.post("/api/assembly-points/{point_ref}/final")
+    @app.post("/api/assembly-points/{point_ref}/final-number")
+    def declare_final_active(
+        point_ref: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.declare_point_final(None, point_ref, payload or {})
+
+    # -- 冲突核对 / 指定确认点 -------------------------------------------
+
+    _CONFIRM_TAILS = (
+        "confirm",
+        "confirm-point",
+        "confirm_point",
+        "assign",
+        "assign-point",
+        "assign_point",
+        "adjudicate",
+        "resolve",
+        "review",
+        "designate",
+    )
+    _CONFIRM_PREFIXES = (
+        "/api/evacuations/{rollcall_id}/persons/{label}",
+        "/api/evacuations/{rollcall_id}/people/{label}",
+        "/api/evacuations/{rollcall_id}/labels/{label}",
+        "/api/admin/evacuations/{rollcall_id}/persons/{label}",
+        "/api/admin/evacuations/{rollcall_id}/people/{label}",
+        "/api/rollcalls/{rollcall_id}/persons/{label}",
+        "/api/roll-calls/{rollcall_id}/persons/{label}",
+        "/api/evacuations/{rollcall_id}/conflicts/{label}",
+        "/api/admin/evacuations/{rollcall_id}/conflicts/{label}",
+    )
+    for _prefix in _CONFIRM_PREFIXES:
+        for _tail in _CONFIRM_TAILS:
+            @app.post(f"{_prefix}/{_tail}")
+            def _confirm_route(
+                rollcall_id: str,
+                label: str,
+                request: Request,
+                svc: Annotated[HallService, Depends(get_service)],
+                payload: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                return svc.confirm_person_point(
+                    rollcall_id,
+                    label,
+                    payload or {},
+                    if_match=request.headers.get("if-match"),
+                )
+
+    @app.post("/api/evacuation/persons/{label}/confirm-point")
+    @app.post("/api/evacuation/people/{label}/confirm")
+    @app.post("/api/evacuation/labels/{label}/confirm-point")
+    @app.post("/api/rollcall/persons/{label}/confirm")
+    def confirm_active(
+        label: str,
+        request: Request,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.confirm_person_point(
+            None, label, payload or {}, if_match=request.headers.get("if-match")
+        )
+
+    @app.post("/api/confirmations")
+    @app.post("/api/confirmation-points")
+    @app.post("/api/conflicts/resolve")
+    @app.post("/api/conflicts/{label}/resolve")
+    @app.post("/api/admin/conflicts/resolve")
+    def confirm_body(
+        svc: Annotated[HallService, Depends(get_service)],
+        request: Request,
+        label: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        body = dict(payload or {})
+        target_label = label or body.get("label") or body.get("person_label")
+        return svc.confirm_person_point(
+            body.get("rollcall_id") or body.get("evacuation_id"),
+            target_label,
+            body,
+            if_match=request.headers.get("if-match"),
+        )
+
+    # -- 结束清点 ---------------------------------------------------------
+
+    _FINISH_TAILS = ("finish", "close", "complete", "end", "finish-count", "finalize")
+    _FINISH_PREFIXES = (
+        "/api/evacuations/{rollcall_id}",
+        "/api/admin/evacuations/{rollcall_id}",
+        "/api/rollcalls/{rollcall_id}",
+        "/api/roll-calls/{rollcall_id}",
+        "/api/admin/rollcalls/{rollcall_id}",
+        "/api/admin/roll-calls/{rollcall_id}",
+    )
+    for _prefix in _FINISH_PREFIXES:
+        for _tail in _FINISH_TAILS:
+            @app.post(f"{_prefix}/{_tail}")
+            def _finish_route(
+                rollcall_id: str,
+                svc: Annotated[HallService, Depends(get_service)],
+                payload: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                return svc.finish_rollcall(rollcall_id, payload or {})
+
+    @app.post("/api/evacuation/finish")
+    @app.post("/api/evacuation/close")
+    @app.post("/api/evacuation/complete")
+    @app.post("/api/evacuation/end")
+    @app.post("/api/rollcall/finish")
+    @app.post("/api/rollcall/close")
+    @app.post("/api/roll-call/finish")
+    def finish_active(
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.finish_rollcall(None, payload or {})
+
     # -- 代理 ------------------------------------------------------------
 
     @app.get("/api/agent/mission")

@@ -574,14 +574,15 @@ class TicketingMixin:
                 (session_id,),
             ).fetchall()
         ]
-        orders = [
-            self._order_summary(o)
-            for o in c.execute(
-                "SELECT * FROM ticket_order WHERE session_id=?"
-                " ORDER BY created_at, order_id",
-                (session_id,),
-            ).fetchall()
-        ]
+        orders = []
+        for o in c.execute(
+            "SELECT * FROM ticket_order WHERE session_id=?"
+            " ORDER BY created_at, order_id",
+            (session_id,),
+        ).fetchall():
+            order_data = self._order_summary(o)
+            self._attach_order_people(c, order_data)
+            orders.append(order_data)
         exchange_rows = c.execute(
             """
             SELECT * FROM exchange_request
@@ -907,6 +908,7 @@ class TicketingMixin:
         with self.db.read() as c:
             row = self._get_order(c, order_id)
             data = self._order_summary(row)
+            self._attach_order_people(c, data)
             if row["exchanged_to_order_id"]:
                 new_row = c.execute(
                     "SELECT * FROM ticket_order WHERE order_id=?",
@@ -944,7 +946,12 @@ class TicketingMixin:
                 " ORDER BY created_at, order_id",
                 (session_id,),
             ).fetchall()
-            return {"orders": [self._order_summary(r) for r in rows]}
+            orders = []
+            for r in rows:
+                data = self._order_summary(r)
+                self._attach_order_people(c, data)
+                orders.append(data)
+            return {"orders": orders}
 
     def cancel_order(self, order_id: str) -> dict[str, Any]:
         _check_id(order_id, "order_id")
@@ -978,7 +985,7 @@ class TicketingMixin:
 
     # -- 验票 --------------------------------------------------------------
 
-    def _checkin_gate(
+    def _show_checkin_gate(
         self, c: sqlite3.Connection, show_id: str, _now_str: str
     ) -> dict[str, Any]:
         """现场能否验票：幕正在正式展演 + 每个当前屏位当前代理已确认显示。"""
@@ -1057,6 +1064,36 @@ class TicketingMixin:
             "unconfirmed_screens": unconfirmed,
         }
 
+    def _checkin_gate(
+        self, c: sqlite3.Connection, show_id: str, now_str: str
+    ) -> dict[str, Any]:
+        """展控门槛 + 疏散清点暂停。
+
+        清点期间全局暂停新验票放行；但原验票成功回执的幂等重放在
+        ``check_in`` 里先于门槛检查返回，因此不会被这里拦住。
+        """
+        gate = self._show_checkin_gate(c, show_id, now_str)
+        evac = self._evacuation_gate_info(c)
+        gate["evacuation_active"] = evac is not None
+        gate["rollcall_active"] = evac
+        gate["evacuation"] = evac
+        gate["paused"] = evac is not None
+        gate["checkin_paused"] = evac is not None
+        gate["accepting_checkins"] = evac is None
+        if evac is not None:
+            gate["allowed"] = False
+            reason = {
+                "code": "evacuation_rollcall_in_progress",
+                "rollcall_id": evac["rollcall_id"],
+                "evacuation_id": evac["evacuation_id"],
+                "message": "疏散清点进行中，暂停新验票放行",
+            }
+            reasons = gate.get("reasons") or []
+            gate["reasons"] = [reason] + [
+                r for r in reasons if r.get("code") != "evacuation_rollcall_in_progress"
+            ]
+        return gate
+
     def checkin_gate(self, session_id: str) -> dict[str, Any]:
         """展控查询：该场次当前能否验票（只读，不改变任何状态）。"""
         with self.db.read() as c:
@@ -1107,6 +1144,12 @@ class TicketingMixin:
                     gate=gate,
                 )
 
+            # 首次成功验票：同一事务内为每位成员生成稳定且不同的匿名标签。
+            # 幂等重放在方法开头已返回原 checkin_result_json，不会走到这里，
+            # 因此同一成功请求重试不会重复生成标签或增加在场人数。
+            members = self._create_person_labels(c, order, now_str)
+            labels = [m["label"] for m in members]
+
             result = {
                 "order_id": order_id,
                 "session_id": order["session_id"],
@@ -1116,6 +1159,19 @@ class TicketingMixin:
                 "entrance": entrance,
                 "checkin_request_id": request_id,
                 "gate": gate,
+                "members": members,
+                "labels": labels,
+                "anonymous_labels": labels,
+                "member_labels": labels,
+                "tags": labels,
+                "anonymous_tags": labels,
+                "badges": labels,
+                "badge_labels": labels,
+                "member_codes": labels,
+                "codes": labels,
+                "people": members,
+                "party_size": int(order["party_size"]),
+                "present_count": len(labels),
             }
             c.execute(
                 "UPDATE ticket_order SET status='checked_in', checked_in_at=?,"

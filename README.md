@@ -31,6 +31,20 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 | 改签申请 exchange request | 一张已出票团体票（一个订单/一团）对另一场次的待处理愿望；不占新座，每票最多一份 pending |
 | 批量结算 settlement | 指定两个场次和至多 12 份其间申请，在一个事务内选最大可行子集并完成换票；请求号幂等 |
 
+### 疏散清点（匿名，不采集实名）
+
+| 概念 | 含义 |
+| --- | --- |
+| 空馆确认 empty-hall confirmation | 启用本功能的基线：工作人员确认当刻空馆；不补录历史验票 |
+| 匿名标签 label | 整团首次验票成功时，为每位成员生成的稳定且全馆不同的代号（`LBL-XXXX-XXXX`）；同一验票请求号重试返回原标签 |
+| 在场人员 person | 一个标签对应一位匿名个人；`inside` / `departed`，可凭标签登记个人离馆；不改订单已使用事实 |
+| 清点 roll call / evacuation | 全馆同一时间至多一个 `open`；开启当刻把所有 `inside` 人员冻结为本次名单 |
+| 集合点 assembly point | 开启时指定（可多个）；每个点对本次清点的报到编号从 1 连续 |
+| 报到报告 report | 断网时先记“编号+标签”，联网后分批/乱序回传；同点同号同标签幂等 |
+| 最终编号 final number | 该点声明的最大编号；`0` 表示无报到；声明后不可改，编号不得越界 |
+| 人员核对状态 | `unreported`（未报到）/ `conflict`（多点报到待核对）/ `confirmed`（单点自动确认或值班员裁决） |
+| 裁决 review | 值班员从已收到报到的点中指定确认点；绑定当时所见点集合/版本/指纹，新点加入即失效重核 |
+
 ## 必须维持的不变量
 
 ### 展控
@@ -107,6 +121,43 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
     串行路径；`order_seat` 的 `(session_id, seat_id)` 主键继续阻止一座两卖，
     不会出现只换一半的团体票。
 
+### 疏散清点
+
+25. **匿名标签稳定且不同**：仍按订单整团验票；首次成功的同一事务内为每位成员
+    生成一个全馆唯一的匿名标签。同一验票 `request_id` 重放返回保存的原标签，
+    不新增 person、不增加在场人数。不存姓名等实名信息。
+26. **个人离馆与票事实分离**：工作人员可凭标签登记个人离馆（person 置
+    `departed`，幂等），但订单仍为 `checked_in`/票已使用。切幕不读写 person，
+    未离馆的人不会因切到下一幕消失。
+27. **空馆基线与不补录**：本功能从一次“确认空馆”开始；确认会把当时仍 `inside`
+    的 person 对齐为 `departed` 并留痕。升级前已验票、没有 person 行的历史订单
+    不会被补录成在场人员。
+28. **名单是开启当刻的冻结快照**：开启清点时指定集合点，并在同一
+    `BEGIN IMMEDIATE` 事务内选取所有 `status='inside'` 的 person 写入
+    `rollcall_person`。开启与验票/离馆并发时，先提交验票则人在名单内、先开启则
+    新验票被暂停拒绝；先提交离馆则不在名单内。离馆在开启之后仍可登记，但不改
+    名单，也不能替代集合点确认。全馆同一时间至多一个 open 清点（服务层检查 +
+    `rollcall(status) WHERE status='open'` 部分唯一索引）。
+29. **清点期暂停新验票，但不拦成功回执重放**：任何场次的 checkin-gate 与新验票
+    在 open 清点期间 `allowed=false`（原因码
+    `evacuation_rollcall_in_progress`）；验票方法先按 `request_id` 回放原成功
+    结果（含标签），该重放不受暂停影响。清点结束（或不存在 open 清点）后门槛
+    自动恢复；已 `checked_in` 的票用新请求仍不能重新入场。
+30. **回传规则与整批原子性**：编号每点从 1 连续，可分批、乱序。只接收本次名单
+    上的标签。同点同编号同标签重传幂等；同编号换标签、修改已声明的最终编号、
+    上报编号超过最终编号、标签不在名单，整份批次在单事务内拒绝、不部分生效。
+    声明最终编号 `N` 时若已收到 `>N` 的编号也拒绝；`N=0` 表示该点无报到。查询
+    必须给出每点 `final_declared`、`received_numbers`、`missing_numbers`。
+31. **冲突、裁决时效与结束条件**：只在一个点报到的人自动 `confirmed` 到该点；
+    在 ≥2 个点报到的人置 `conflict`。裁决选择的确认点必须已收到该标签报到；
+    裁决记录当时所见点集合（及单调 `candidate_version`/指纹）。之后若有**新的**
+    点报到该人，旧裁决失效并回到 `conflict`；已见点的同编号同标签重传不改变点
+    集合，不让裁决失效。携带旧点集合/版本/指纹的裁决被 409 拒绝。仅当每个点都
+    声明最终编号且 `1..N` 无缺号、名单上每个人都 `confirmed` 时才可结束；结束在
+    同一事务把名单内仍 inside 的 person 置 departed（“不再算馆内”）、清点置
+    `finished`，此后一切回传/裁决/结束变更被拒（重复结束幂等返回）。所有状态在
+    SQLite，并发与重启后仍满足上述约束。
+
 ## 接口
 
 展控（演示仅绑 127.0.0.1）：
@@ -151,6 +202,32 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 | GET | `/api/exchange-settlements/{request_id_or_settlement_id}` | 重启后取回原结算结果，含成交团与新票 |
 | POST | `/api/admin/shows/{show_id}/end` | 显式结束一幕；结束/取消幕后不能作为改签目的场 |
 
+疏散清点（工作人员；演示仅绑 127.0.0.1）。下面只列主路径，服务同时挂载了
+`/api/rollcalls...`、`/api/roll-calls...`、`/api/admin/evacuations...` 以及
+`muster-points`/`rally-points` 等近义别名；请求字段也兼容多种命名：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/admin/empty-hall/confirm` | 确认空馆基线（别名 `/api/hall/confirm-empty` 等） |
+| GET | `/api/persons`（`/api/people`、`/api/presence`、`/api/inside`） | 匿名在场/已离馆人员与 `inside_count`；可 `?status=inside` |
+| GET | `/api/persons/{label}`（`/api/labels/{label}`） | 查单个标签及当前清点核对状态 |
+| POST | `/api/labels/{label}/depart` | 凭标签登记个人离馆（别名 `/leave`、`/api/departures` body 带 `label`、`/api/checkout/{label}`） |
+| POST | `/api/evacuations` | 开启清点；body：`assembly_points:[{point_id,name}\|名称]`（也接受 `points`/`muster_points`/`rally_points`） |
+| GET | `/api/evacuations` | 清点清单（含 active） |
+| GET | `/api/evacuations/active`（`/api/evacuation`、`/api/rollcall/current`） | 当前清点看板；无清点时 200 + `active:false` |
+| GET | `/api/evacuations/{id}` | 完整看板：points（final/missing/reports）、persons（状态/冲突点/确认点/版本指纹）、`can_finish`、`blockers` |
+| GET | `/api/evacuations/{id}/conflicts` `/missing` `/persons` | 冲突 / 未报到 / 全名单的便捷过滤 |
+| POST | `/api/evacuations/{id}/points` | 开启后追加集合点 |
+| POST | `/api/evacuations/{id}/points/{pid}/reports` | 分批/乱序回传；body `reports:[{number,label}]`，可同带 `final_number`；别名 `records`/`items`/`entries`/`sync` 等 |
+| POST | `/api/evacuations/{id}/points/{pid}/final-number` | 单独声明最终编号（无报到报 `0`）；别名 `/final`、`/declare-final` |
+| POST | `/api/evacuations/{id}/persons/{label}/confirm-point` | 冲突裁决；body：`point_id` 与可选 `seen_point_ids`/`candidate_version`/`fingerprint`（也接受 `If-Match`） |
+| POST | `/api/evacuations/{id}/finish` | 满足条件时结束；别名 `close`/`complete`/`end`；重复结束幂等 |
+
+> 验票响应、`GET /api/orders/{id}` 与场次订单清单现在都带 `labels` / `members`
+> （每位成员一个标签）。清点期间
+> `GET /api/admin/ticket-sessions/{sid}/checkin-gate` 的 `allowed=false` 且
+> `evacuation_active=true`。
+
 代理（`Authorization: Bearer <token>`）：
 
 | 方法 | 路径 | 说明 |
@@ -165,10 +242,11 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 依赖（本环境已装好）：`fastapi uvicorn httpx pytest`。
 
 ```bash
-python3 -m pytest tests -q                          # 全部规则测试（含并发/改签）
+python3 -m pytest tests -q                          # 全部规则测试（含并发/改签/疏散）
 python3 -m demo.scenario                            # 展控演示
 python3 -m demo.ticketing_scenario                  # 售票演示
 python3 -m demo.exchange_scenario                   # 满座对向团批量改签演示
+python3 -m demo.evacuation_scenario                 # 匿名标签/离馆/疏散清点演示
 HALL_DB=/tmp/hall.db HALL_PORT=8000 python3 -m hall.server
 ```
 
@@ -201,6 +279,55 @@ curl -sS http://127.0.0.1:8000/api/exchange-settlements/settle-20261126-01
 # 5. 查旧票：仍有原场、原座，并含 new_ticket
 curl -sS http://127.0.0.1:8000/api/orders/ORDER_A
 ```
+
+### 疏散清点 HTTP 用法
+
+标签由整组验票响应给出（`labels`），下面的 `LABEL_A` 等取自该数组；
+`RC` 由开启接口返回，`east`/`west` 是开启时给定的 point_id：
+
+```bash
+# 0. 开场前确认空馆（基线，不补录历史验票）
+curl -sS -X POST http://127.0.0.1:8000/api/admin/empty-hall/confirm \
+  -H 'Content-Type: application/json' -d '{}'
+
+# 1. 整团验票（沿用原流程），响应里有 labels；同 request_id 重试返回原标签
+curl -sS -X POST http://127.0.0.1:8000/api/checkin/ORDER_A \
+  -H 'Content-Type: application/json' \
+  -d '{"request_id":"gate-0001","entrance":"east"}'
+
+# 2. 凭匿名标签登记个人离馆（订单仍是 checked_in）
+curl -sS -X POST http://127.0.0.1:8000/api/labels/LABEL_X/depart -d '{}'
+
+# 3. 开启清点并指定集合点；返回 RC 与冻结名单 roster_labels
+curl -sS -X POST http://127.0.0.1:8000/api/evacuations \
+  -H 'Content-Type: application/json' \
+  -d '{"assembly_points":[{"point_id":"east","name":"东门"},
+                          {"point_id":"west","name":"西门"}]}'
+
+# 4. 断网集合点恢复后，分批/乱序回传“编号、标签”，可同时声明最终编号
+curl -sS -X POST http://127.0.0.1:8000/api/evacuations/RC/points/west/reports \
+  -H 'Content-Type: application/json' \
+  -d '{"final_number":3,"reports":[[1,"LABEL_A"],[3,"LABEL_D"]]}'
+
+# 5. 看板：各点 final_declared / missing_numbers，各人 status / 冲突点 / 确认点
+curl -sS http://127.0.0.1:8000/api/evacuations/RC
+
+# 6. 缺第 2 条时结束会 409；补传后，对多点冲突的人按“看见的点集合”裁决
+curl -sS -X POST http://127.0.0.1:8000/api/evacuations/RC/points/west/reports \
+  -H 'Content-Type: application/json' \
+  -d '{"reports":[[2,"LABEL_B"]]}'
+curl -sS -X POST \
+  http://127.0.0.1:8000/api/evacuations/RC/persons/LABEL_A/confirm-point \
+  -H 'Content-Type: application/json' \
+  -d '{"point_id":"east","seen_point_ids":["east","west"]}'
+
+# 7. 每个点无缺号、人人 confirmed 后结束；结束后记录不可变、在馆归零
+curl -sS -X POST http://127.0.0.1:8000/api/evacuations/RC/finish -d '{}'
+```
+
+`demo/evacuation_scenario.py` 起真实服务自检整条故事，包含题目要求的
+“集合点已报最终编号但仍缺一条报到时不能结束，补传后完成核对再结束”，
+并演示非法批次整体不生效、新点加入使旧裁决失效、结束后恢复验票规则。
 
 `demo/exchange_scenario.py` 构造两个各 4 座且售满的场次，演示只结算一单时
 0 团成交、两份对向申请同批结算时交换成功，并在重启临时服务后按请求号取回结果。
@@ -236,15 +363,19 @@ hall/db.py       表结构、事务（BEGIN IMMEDIATE + 锁），WAL
 hall/service.py  展控业务规则
 hall/ticketing.py 售票业务规则（座位求解、保留、封座、出票、取消、验票）
 hall/exchange.py 改签申请、最大可行子集结算、结算幂等与重启取回
-hall/api.py      FastAPI 路由、鉴权、错误码
+hall/evacuation.py 匿名标签、个人离馆、空馆基线、疏散清点/回传/冲突裁决/结束
+hall/rollcall.py / hall/evac.py 近义模块名垫片
+hall/api.py      FastAPI 路由、鉴权、错误码（含大量 evacuation/rollcall 路径别名）
 hall/agent.py    本地屏幕代理（预载/上屏/离线/重连）
 demo/scenario.py 展控可复跑演示
 demo/ticketing_scenario.py 售票可复跑演示
 demo/exchange_scenario.py 满座对向团改签可复跑演示
+demo/evacuation_scenario.py 疏散清点（缺号不能结束→补传→核对→结束）演示
 tests/test_hall.py 展控规则测试
 tests/test_ticketing.py 售票规则测试
 tests/test_exchange.py 改签申请与批量结算测试
 tests/test_ticketing_concurrency.py 并发安全测试
+selftest/test_evacuation_impl.py 疏散功能自测（标签/回传/冲突/重启/并发，默认不在 tests 套件内）
 ```
 
 `hall/api.py` 特意**不启用** `from __future__ import annotations`：依赖注入的

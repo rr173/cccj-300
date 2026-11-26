@@ -223,6 +223,92 @@ CREATE TABLE IF NOT EXISTS exchange_settlement (
     created_at         TEXT NOT NULL
 );
 
+-- =====================================================================
+-- 匿名在场人员与疏散清点
+-- =====================================================================
+
+-- 匿名个人：整团首次验票成功时，为订单里每位成员生成一个全馆稳定且不同的
+-- label。不存姓名等任何实名信息。status='inside' 表示尚未登记离馆。
+CREATE TABLE IF NOT EXISTS person (
+    label           TEXT PRIMARY KEY,
+    order_id        TEXT NOT NULL REFERENCES ticket_order(order_id),
+    session_id      TEXT,
+    member_index    INTEGER NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'inside'
+                    CHECK (status IN ('inside', 'departed')),
+    created_at      TEXT NOT NULL,
+    departed_at     TEXT,
+    departure_kind  TEXT,
+    departure_note  TEXT,
+    UNIQUE(order_id, member_index)
+);
+
+-- “确认空馆”基线留痕。本功能从一次确认空馆开始使用，不补录历史验票。
+CREATE TABLE IF NOT EXISTS hall_clearance (
+    clearance_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    confirmed_at TEXT NOT NULL,
+    cleared_persons INTEGER NOT NULL DEFAULT 0,
+    note TEXT
+);
+
+-- 一次疏散清点。全馆同一时刻最多一个 status='open'（部分唯一索引）。
+CREATE TABLE IF NOT EXISTS rollcall (
+    rollcall_id        TEXT PRIMARY KEY,
+    status             TEXT NOT NULL CHECK (status IN ('open', 'finished')),
+    request_id         TEXT UNIQUE,
+    title              TEXT,
+    payload_json       TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    finished_at        TEXT,
+    finish_request_id  TEXT,
+    result_json        TEXT
+);
+
+-- 本次清点指定的集合点。point_id 可以由调用方给出，也可由服务生成。
+CREATE TABLE IF NOT EXISTS rollcall_point (
+    rollcall_id TEXT NOT NULL REFERENCES rollcall(rollcall_id),
+    point_id    TEXT NOT NULL,
+    seq_index   INTEGER NOT NULL,
+    name        TEXT NOT NULL,
+    final_no    INTEGER,
+    declared_at TEXT,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (rollcall_id, point_id)
+);
+
+-- 开启当刻的应清点名单快照。之后离馆不改名单。
+-- disposition: unreported（未报到）/ conflict（冲突待核对）/ confirmed（已确认）。
+CREATE TABLE IF NOT EXISTS rollcall_person (
+    rollcall_id            TEXT NOT NULL REFERENCES rollcall(rollcall_id),
+    label                  TEXT NOT NULL,
+    order_id               TEXT NOT NULL,
+    member_index           INTEGER NOT NULL,
+    disposition            TEXT NOT NULL DEFAULT 'unreported'
+                           CHECK (disposition IN ('unreported', 'conflict', 'confirmed')),
+    confirmed_point_id     TEXT,
+    last_confirmed_point_id TEXT,
+    confirmation_kind      TEXT,
+    review_points_json     TEXT,
+    candidate_points_json  TEXT,
+    candidate_version      INTEGER NOT NULL DEFAULT 0,
+    confirmed_at           TEXT,
+    PRIMARY KEY (rollcall_id, label)
+);
+
+-- 集合点回传的“连续编号 + 标签”。同点同编号唯一：同编号同标签重传幂等，
+-- 同编号换标签被拒绝。
+CREATE TABLE IF NOT EXISTS rollcall_report (
+    rollcall_id TEXT NOT NULL,
+    point_id    TEXT NOT NULL,
+    seq_no      INTEGER NOT NULL,
+    label       TEXT NOT NULL,
+    batch_ref   TEXT,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (rollcall_id, point_id, seq_no),
+    FOREIGN KEY (rollcall_id, point_id)
+        REFERENCES rollcall_point(rollcall_id, point_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_show_status ON show(status);
 CREATE INDEX IF NOT EXISTS idx_prep_lookup
     ON prep_ack(show_id, screen_id, agent_id, binding_gen, selection_version);
@@ -239,6 +325,17 @@ CREATE INDEX IF NOT EXISTS idx_exchange_to_session
     ON exchange_request(to_session_id, status);
 CREATE INDEX IF NOT EXISTS idx_exchange_order
     ON exchange_request(order_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_person_status ON person(status);
+CREATE INDEX IF NOT EXISTS idx_person_order ON person(order_id);
+CREATE INDEX IF NOT EXISTS idx_rollcall_status ON rollcall(status);
+CREATE INDEX IF NOT EXISTS idx_rollcall_report_label
+    ON rollcall_report(rollcall_id, label);
+CREATE INDEX IF NOT EXISTS idx_rollcall_report_point_label
+    ON rollcall_report(rollcall_id, point_id, label);
+-- 全馆同一时间只能有一次清点：所有 open 行在该索引里的键都是 'open'。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rollcall_one_open
+    ON rollcall(status) WHERE status = 'open';
 """
 
 META_DEFAULTS = {

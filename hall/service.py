@@ -57,6 +57,7 @@ from .errors import (
     Unauthorized,
     ValidationError,
 )
+from .evacuation import EvacuationMixin
 from .exchange import ExchangeMixin
 from .ticketing import TicketingMixin
 
@@ -154,12 +155,13 @@ class _Reject(Exception):
 # ---------------------------------------------------------------------------
 
 
-class HallService(ExchangeMixin, TicketingMixin):
+class HallService(EvacuationMixin, ExchangeMixin, TicketingMixin):
     """空展馆起步：屏位与代理都通过展控接口显式注册。
 
-    售票（场次/座位/保留/订单）通过 ``TicketingMixin`` 并入，共用同一数据库
-    与串行化写入路径。``clock`` 可注入，测试可借此推进到期时间；默认取真实
-    UTC 时间。
+    售票（场次/座位/保留/订单）通过 ``TicketingMixin`` 并入，改签通过
+    ``ExchangeMixin``，匿名标签/离馆/疏散清点通过 ``EvacuationMixin``；它们
+    共用同一个数据库与串行化写入路径。``clock`` 可注入，测试可借此推进到期
+    时间；默认取真实 UTC 时间。
     """
 
     def __init__(self, db_path: str | Path, clock: Callable[[], datetime] | None = None) -> None:
@@ -1045,6 +1047,13 @@ class HallService(ExchangeMixin, TicketingMixin):
             pending = []
             if cutover_detail is not None:
                 pending = cutover_detail["pending_applied"]
+            active_rc = self._open_rollcall_row(c)
+            evacuation = (
+                None if active_rc is None else self._rollcall_summary(c, active_rc)
+            )
+            inside_count = c.execute(
+                "SELECT COUNT(*) AS n FROM person WHERE status='inside'"
+            ).fetchone()["n"]
         return {
             "published_config": {
                 "note": "已发布 = 系统已决定全场正式应显示什么；不代表已在现场显示。",
@@ -1066,6 +1075,9 @@ class HallService(ExchangeMixin, TicketingMixin):
             },
             "current_draft": draft_board,
             "recent_stale_acks": recent_stale,
+            "evacuation": evacuation,
+            "active_rollcall": evacuation,
+            "presence": {"inside_count": int(inside_count), "present_count": int(inside_count)},
             "server_time": utc_now(),
         }
 
