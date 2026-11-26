@@ -28,6 +28,8 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 | 封座 block | 工作人员因设施问题持久封闭若干座位；不影响已出票座位，且必须留足有效保留的兑现空间 |
 | 订单 order | 确认付款时由保留出票，带确切座号；座号一经出票不可挪动 |
 | 验票 check-in | 只对已出票且未取消订单，每单最多整组入场一次 |
+| 改签申请 exchange request | 一张已出票团体票（一个订单/一团）对另一场次的待处理愿望；不占新座，每票最多一份 pending |
+| 批量结算 settlement | 指定两个场次和至多 12 份其间申请，在一个事务内选最大可行子集并完成换票；请求号幂等 |
 
 ## 必须维持的不变量
 
@@ -80,6 +82,30 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 18. **并发与持久化**：所有售票写入与展控写入共用同一 `Database`（单连接 +
     可重入锁 + `BEGIN IMMEDIATE` 事务），并发保留 / 封座 / 出票 / 取消 / 验票
     串行化执行；所有状态在 SQLite，服务重启不丢订单与座号。
+19. **改签申请是愿望，不是新占座**：只有当前 `ticketed`（未验票、未取消、未
+    改签）的团体订单能申请；每张票最多一份 `pending`，可撤回后重新申请。申请
+    后原票和原座照常有效、可验票/取消；原票先验票或取消时，申请在同一事务内
+    转为 `invalid`。已取消或显式结束（`ended`）的幕不能作为目的幕。
+20. **批量优化目标固定**：一次结算指定两个场次和其间至多 12 份申请。按当时
+    状态枚举可行子集，先最大化成交团数；团数相同时，按 `accept_seq`（受理先后）
+    做字典序优先，满足较早申请。每团必须整团进入其指定目的场次，仍须同一排段
+    内连续并满足原无障碍需求；目的场次不限制区域。
+21. **同批腾座、整体落定**：只有成交团删除旧 `order_seat` 并把旧订单置为
+    `exchanged`，这些座位可立即分配给同批对向团。求解同时纳入两场所有仍有效
+    的保留，且继续排除封座和未成交票座位。票、新座、申请状态、结算结果和幂等
+    记录在同一 SQLite 事务提交；未成交且仍有效的申请保持 `pending`，原票/原座
+    不变。
+22. **改签后的票身份独立**：旧订单保留原场次、原始 `seats_json`，状态为
+    `exchanged`，并通过 `exchanged_to_order_id` 链接新订单；查询旧票同时返回
+    `new_ticket`。新订单有新的 `order_id` 和确切座号，按目的场次自己的展控门槛
+    验票，也能再次申请改签。旧票之后的取消返回冲突且不会删除新票座位；原出票
+    请求号的成功重放仍返回当时保存的旧出票结果。
+23. **结算请求号持久幂等**：结算请求号和完整结果写入 `exchange_settlement`。
+    重启后可用同一请求号（或返回的 `settlement_id`）取回原结果；同号但两个
+    场次或申请名单不同会被拒绝。被拒绝/未创建结算记录的请求不消耗该请求号。
+24. **改签并发安全**：结算与验票、取消、售票、封座及其它结算共用同一写事务
+    串行路径；`order_seat` 的 `(session_id, seat_id)` 主键继续阻止一座两卖，
+    不会出现只换一半的团体票。
 
 ## 接口
 
@@ -115,6 +141,15 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 | GET | `/api/orders/{order_id}` | 订单状态与已出票座号 |
 | POST | `/api/orders/{order_id}/cancel` | 取消未验票订单并释放座位 |
 | POST | `/api/checkin/{order_id}` | 整组验票；带 `request_id` 幂等，可选 `entrance` |
+| POST | `/api/orders/{order_id}/exchange-requests` | 为当前未验票、未取消的团体票提交改签申请；body：`target_session_id` |
+| GET | `/api/exchange-requests` | 改签申请清单，可按 `session_id` / `order_id` / `status` 过滤 |
+| GET | `/api/exchange-requests/{request_id}` | 查看申请及当前是否仍有效 |
+| POST/DELETE | `/api/exchange-requests/{request_id}/withdraw` | 撤回待处理申请（`DELETE /api/exchange-requests/{id}` 同义） |
+| GET | `/api/admin/ticket-sessions/{id}/exchange-requests` | 该场次作为原场或目的场的申请 |
+| POST | `/api/exchanges/settle` | 两场批量结算（动作接口，200）；body：`request_id`、`session_ids:[a,b]`、`exchange_request_ids:[...]`（≤12） |
+| POST | `/api/exchange-settlements` | 创建/重放结算记录（REST 接口，201；参数同上，也接受 `Idempotency-Key` 头） |
+| GET | `/api/exchange-settlements/{request_id_or_settlement_id}` | 重启后取回原结算结果，含成交团与新票 |
+| POST | `/api/admin/shows/{show_id}/end` | 显式结束一幕；结束/取消幕后不能作为改签目的场 |
 
 代理（`Authorization: Bearer <token>`）：
 
@@ -130,11 +165,45 @@ Python + FastAPI + 标准库 SQLite，不做任何视频渲染：素材是编号
 依赖（本环境已装好）：`fastapi uvicorn httpx pytest`。
 
 ```bash
-python3 -m pytest tests -q                          # 全部规则测试（含并发）
+python3 -m pytest tests -q                          # 全部规则测试（含并发/改签）
 python3 -m demo.scenario                            # 展控演示
 python3 -m demo.ticketing_scenario                  # 售票演示
+python3 -m demo.exchange_scenario                   # 满座对向团批量改签演示
 HALL_DB=/tmp/hall.db HALL_PORT=8000 python3 -m hall.server
 ```
+
+### 改签 HTTP 用法
+
+下面的 `ORDER_A` / `SESSION_B` 等均由出票、建场接口返回：
+
+```bash
+# 1. A 团申请改到 B 场
+curl -sS -X POST http://127.0.0.1:8000/api/orders/ORDER_A/exchange-requests \
+  -H 'Content-Type: application/json' \
+  -d '{"target_session_id":"SESSION_B"}'
+
+# 2. 查看/撤回
+curl -sS 'http://127.0.0.1:8000/api/exchange-requests?session_id=SESSION_A'
+curl -sS -X POST http://127.0.0.1:8000/api/exchange-requests/EXREQ_A/withdraw
+
+# 3. 两场、至多 12 份申请批量结算（不收款）
+curl -sS -X POST http://127.0.0.1:8000/api/exchanges/settle \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "request_id": "settle-20261126-01",
+    "session_ids": ["SESSION_A", "SESSION_B"],
+    "exchange_request_ids": ["EXREQ_A", "EXREQ_B"]
+  }'
+
+# 4. 重放/重启后取回原结果；同 request_id 改场次或名单会 409
+curl -sS http://127.0.0.1:8000/api/exchange-settlements/settle-20261126-01
+
+# 5. 查旧票：仍有原场、原座，并含 new_ticket
+curl -sS http://127.0.0.1:8000/api/orders/ORDER_A
+```
+
+`demo/exchange_scenario.py` 构造两个各 4 座且售满的场次，演示只结算一单时
+0 团成交、两份对向申请同批结算时交换成功，并在重启临时服务后按请求号取回结果。
 
 `demo/scenario.py` 会起真实 uvicorn + 临时 SQLite，覆盖：
 
@@ -166,12 +235,15 @@ HALL_DB=/tmp/hall.db HALL_PORT=8000 python3 -m hall.server
 hall/db.py       表结构、事务（BEGIN IMMEDIATE + 锁），WAL
 hall/service.py  展控业务规则
 hall/ticketing.py 售票业务规则（座位求解、保留、封座、出票、取消、验票）
+hall/exchange.py 改签申请、最大可行子集结算、结算幂等与重启取回
 hall/api.py      FastAPI 路由、鉴权、错误码
 hall/agent.py    本地屏幕代理（预载/上屏/离线/重连）
 demo/scenario.py 展控可复跑演示
 demo/ticketing_scenario.py 售票可复跑演示
+demo/exchange_scenario.py 满座对向团改签可复跑演示
 tests/test_hall.py 展控规则测试
 tests/test_ticketing.py 售票规则测试
+tests/test_exchange.py 改签申请与批量结算测试
 tests/test_ticketing_concurrency.py 并发安全测试
 ```
 
@@ -183,6 +255,11 @@ tests/test_ticketing_concurrency.py 并发安全测试
 的约束下为所有有效保留加新团找一组完整安排。只有找到完整安排才接受新团或出票；
 封座则先应用变更再验证所有有效保留仍可安排，失败即回滚。求解器带节点上限，
 超限保守判为"不可安排"（只会多拒，不会错收）。
+
+改签结算最多 12 份申请，因此直接按成交数从高到低枚举子集；同成交数下按受理
+顺序枚举组合，第一个可行方案就是"最多团数 + 最早申请优先"的答案。每个候选
+方案会把两场的有效保留和入场改签团一起送入同一个座位求解器，并把成交团原座
+从占用集合中释放，所以对向团可以在满座时交换整段座位。
 
 ## 已知取舍
 

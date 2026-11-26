@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS show (
     show_id      TEXT PRIMARY KEY,
     title        TEXT NOT NULL,
     status       TEXT NOT NULL
-                 CHECK (status IN ('draft', 'published', 'superseded', 'cancelled')),
+                 CHECK (status IN ('draft', 'published', 'superseded', 'ended',
+                                   'finished', 'closed', 'completed', 'cancelled')),
     sequence_no  INTEGER NOT NULL,
     created_at   TEXT NOT NULL,
     published_at TEXT,
@@ -160,7 +161,7 @@ CREATE TABLE IF NOT EXISTS ticket_order (
     session_id         TEXT NOT NULL REFERENCES ticket_session(session_id),
     party_size         INTEGER NOT NULL,
     status             TEXT NOT NULL
-                       CHECK (status IN ('ticketed', 'cancelled', 'checked_in')),
+                       CHECK (status IN ('ticketed', 'cancelled', 'checked_in', 'exchanged')),
     seats_json         TEXT NOT NULL,
     ticket_request_id  TEXT UNIQUE,
     ticket_result_json TEXT,
@@ -169,7 +170,12 @@ CREATE TABLE IF NOT EXISTS ticket_order (
     checked_in_at      TEXT,
     checkin_request_id TEXT UNIQUE,
     checkin_result_json TEXT,
-    checkin_entrance   TEXT
+    checkin_entrance   TEXT,
+    exchanged_at       TEXT,
+    exchanged_from_order_id TEXT,
+    exchanged_to_order_id   TEXT,
+    exchange_root_order_id  TEXT,
+    origin_exchange_request_id TEXT
 );
 
 -- 当前占用座位的订单座位。取消订单时删除这些行以释放座位；
@@ -181,18 +187,65 @@ CREATE TABLE IF NOT EXISTS order_seat (
     PRIMARY KEY (session_id, seat_id)
 );
 
+-- 改签申请：一张当前有效团体票（一个订单/一团）最多一份 pending。
+-- 申请只表达愿望，不写目的场次座位；accept_seq 是受理先后的持久全序。
+CREATE TABLE IF NOT EXISTS exchange_request (
+    exchange_request_id TEXT PRIMARY KEY,
+    order_id            TEXT NOT NULL REFERENCES ticket_order(order_id),
+    from_session_id     TEXT NOT NULL REFERENCES ticket_session(session_id),
+    to_session_id       TEXT NOT NULL REFERENCES ticket_session(session_id),
+    party_size          INTEGER NOT NULL,
+    needs_accessible    INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL
+                        CHECK (status IN ('pending', 'withdrawn', 'settled', 'invalid')),
+    accept_seq          INTEGER NOT NULL UNIQUE,
+    client_request_id   TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    withdrawn_at        TEXT,
+    processed_at        TEXT,
+    invalid_reason      TEXT,
+    settlement_id       TEXT,
+    settlement_request_id TEXT,
+    new_order_id        TEXT
+);
+
+-- 两场之间批量结算的幂等记录。request_id 是工作人员给出的结算请求号；
+-- result_json 保存当时的完整结果，重启后可原样取回。
+CREATE TABLE IF NOT EXISTS exchange_settlement (
+    settlement_id      TEXT PRIMARY KEY,
+    request_id         TEXT NOT NULL UNIQUE,
+    session_a_id       TEXT NOT NULL,
+    session_b_id       TEXT NOT NULL,
+    request_ids_json   TEXT NOT NULL,
+    fingerprint_json   TEXT NOT NULL,
+    result_json        TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_show_status ON show(status);
 CREATE INDEX IF NOT EXISTS idx_prep_lookup
     ON prep_ack(show_id, screen_id, agent_id, binding_gen, selection_version);
 CREATE INDEX IF NOT EXISTS idx_hold_session_status ON hold(session_id, status);
 CREATE INDEX IF NOT EXISTS idx_order_session ON ticket_order(session_id);
 CREATE INDEX IF NOT EXISTS idx_order_seat_order ON order_seat(order_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exchange_one_pending
+    ON exchange_request(order_id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_exchange_status_seq
+    ON exchange_request(status, accept_seq);
+CREATE INDEX IF NOT EXISTS idx_exchange_from_session
+    ON exchange_request(from_session_id, status);
+CREATE INDEX IF NOT EXISTS idx_exchange_to_session
+    ON exchange_request(to_session_id, status);
+CREATE INDEX IF NOT EXISTS idx_exchange_order
+    ON exchange_request(order_id, status);
 """
 
 META_DEFAULTS = {
     "config_version": "0",
     "next_show_sequence": "1",
     "selection_serial": "0",
+    "exchange_request_serial": "0",
 }
 
 
@@ -225,10 +278,47 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
+        self._migrate_columns()
+        # 迁移可能重建/补建表后，再次确保索引存在。
+        self._conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_show_status ON show(status);
+            CREATE INDEX IF NOT EXISTS idx_prep_lookup
+                ON prep_ack(show_id, screen_id, agent_id, binding_gen, selection_version);
+            CREATE INDEX IF NOT EXISTS idx_hold_session_status ON hold(session_id, status);
+            CREATE INDEX IF NOT EXISTS idx_order_session ON ticket_order(session_id);
+            CREATE INDEX IF NOT EXISTS idx_order_seat_order ON order_seat(order_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_exchange_one_pending
+                ON exchange_request(order_id) WHERE status = 'pending';
+            """
+        )
         with self.tx() as c:
             for key, value in META_DEFAULTS.items():
                 c.execute(
                     "INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", (key, value)
+                )
+
+    def _migrate_columns(self) -> None:
+        """给早期版本的 ticket_order 补充改签血缘列。
+
+        新库的 CREATE TABLE 已包含这些列；这里只处理旧 SQLite 文件。状态
+        CHECK 的扩展在全新建库时生效，测试与本地演示均使用新库。
+        """
+        existing = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(ticket_order)").fetchall()
+        }
+        additions = {
+            "exchanged_at": "TEXT",
+            "exchanged_from_order_id": "TEXT",
+            "exchanged_to_order_id": "TEXT",
+            "exchange_root_order_id": "TEXT",
+            "origin_exchange_request_id": "TEXT",
+        }
+        for name, declaration in additions.items():
+            if name not in existing:
+                self._conn.execute(
+                    f"ALTER TABLE ticket_order ADD COLUMN {name} {declaration}"
                 )
 
     def close(self) -> None:

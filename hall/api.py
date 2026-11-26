@@ -272,6 +272,29 @@ def create_app(db_path: str, clock: Any = None) -> FastAPI:
     ) -> dict[str, Any]:
         return svc.cancel_draft(show_id)
 
+    @app.post("/api/admin/shows/{show_id}/end")
+    @app.post("/api/admin/shows/{show_id}/finish")
+    @app.post("/api/admin/shows/{show_id}/close")
+    def end_show(
+        show_id: str,
+        request: Request,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        if request.url.path.endswith("/finish"):
+            return svc.finish_show(show_id)
+        if request.url.path.endswith("/close"):
+            return svc.end_show(show_id, {"status": "closed"})
+        return svc.end_show(show_id)
+
+    @app.post("/api/admin/shows/{show_id}/status")
+    @app.patch("/api/admin/shows/{show_id}")
+    def update_show_status(
+        show_id: str,
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.update_show_status(show_id, payload)
+
     # -- 展控：切场与总览 ------------------------------------------------
 
     @app.post("/api/admin/cutovers", status_code=201)
@@ -383,6 +406,9 @@ def create_app(db_path: str, clock: Any = None) -> FastAPI:
         return svc.list_orders(session_id)
 
     @app.get("/api/orders/{order_id}")
+    @app.get("/api/tickets/{order_id}")
+    @app.get("/api/admin/orders/{order_id}")
+    @app.get("/api/admin/tickets/{order_id}")
     def get_order(
         order_id: str,
         svc: Annotated[HallService, Depends(get_service)],
@@ -390,6 +416,8 @@ def create_app(db_path: str, clock: Any = None) -> FastAPI:
         return svc.get_order(order_id)
 
     @app.post("/api/orders/{order_id}/cancel")
+    @app.post("/api/tickets/{order_id}/cancel")
+    @app.post("/api/admin/orders/{order_id}/cancel")
     def cancel_order(
         order_id: str,
         svc: Annotated[HallService, Depends(get_service)],
@@ -404,12 +432,275 @@ def create_app(db_path: str, clock: Any = None) -> FastAPI:
         return svc.checkin_gate(session_id)
 
     @app.post("/api/checkin/{order_id}")
+    @app.post("/api/orders/{order_id}/checkin")
+    @app.post("/api/tickets/{order_id}/checkin")
     def check_in(
         order_id: str,
         body: CheckInIn,
         svc: Annotated[HallService, Depends(get_service)],
     ) -> dict[str, Any]:
         return svc.check_in(order_id, body.model_dump())
+
+    # -- 改签申请 ---------------------------------------------------------
+
+    @app.get("/api/orders/{order_id}/exchange-requests")
+    @app.get("/api/orders/{order_id}/exchange-request")
+    @app.get("/api/orders/{order_id}/exchange_requests")
+    @app.get("/api/tickets/{order_id}/exchange-requests")
+    def list_order_exchanges(
+        order_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        return svc.list_exchange_requests(order_id=order_id, status=status)
+
+    @app.post("/api/orders/{order_id}/exchange-requests", status_code=201)
+    @app.post("/api/orders/{order_id}/exchange_requests", status_code=201)
+    @app.post("/api/orders/{order_id}/exchange-request", status_code=201)
+    @app.post("/api/orders/{order_id}/exchange_request", status_code=201)
+    @app.post("/api/orders/{order_id}/transfer-requests", status_code=201)
+    @app.post("/api/tickets/{order_id}/exchange-requests", status_code=201)
+    @app.post("/api/tickets/{order_id}/exchange_requests", status_code=201)
+    @app.post("/api/tickets/{order_id}/exchange", status_code=201)
+    @app.post("/api/admin/tickets/{order_id}/exchange", status_code=201)
+    @app.post("/api/tickets/{order_id}/transfer", status_code=201)
+    @app.post("/api/admin/tickets/{order_id}/transfer", status_code=201)
+    @app.post("/api/admin/orders/{order_id}/exchange-requests", status_code=201)
+    @app.post("/api/admin/orders/{order_id}/exchange", status_code=201)
+    @app.post("/api/admin/tickets/{order_id}/exchange-requests", status_code=201)
+    def create_exchange_for_order(
+        order_id: str,
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.create_exchange_request(order_id, payload)
+
+    @app.post("/api/exchange-requests", status_code=201)
+    @app.post("/api/exchange_requests", status_code=201)
+    @app.post("/api/transfer-requests", status_code=201)
+    @app.post("/api/change-requests", status_code=201)
+    @app.post("/api/rebooking-requests", status_code=201)
+    @app.post("/api/admin/exchange-requests", status_code=201)
+    @app.post("/api/admin/rebooking-requests", status_code=201)
+    def create_exchange_from_body(
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.create_exchange_request(None, payload)
+
+    @app.post("/api/orders/{order_id}/exchange-request/withdraw")
+    @app.post("/api/orders/{order_id}/exchange-requests/withdraw")
+    @app.delete("/api/orders/{order_id}/exchange-request")
+    @app.delete("/api/orders/{order_id}/exchange-requests")
+    def withdraw_exchange_for_order(
+        order_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.withdraw_exchange_for_order(order_id, payload or {})
+
+    @app.post("/api/exchange-requests/{request_id}/withdraw")
+    @app.post("/api/exchange-requests/{request_id}/cancel")
+    @app.post("/api/transfer-requests/{request_id}/withdraw")
+    @app.post("/api/transfer-requests/{request_id}/cancel")
+    @app.post("/api/rebooking-requests/{request_id}/withdraw")
+    @app.delete("/api/exchange-requests/{request_id}")
+    @app.delete("/api/transfer-requests/{request_id}")
+    @app.delete("/api/rebooking-requests/{request_id}")
+    def withdraw_exchange(
+        request_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return svc.withdraw_exchange_request(request_id, payload or {})
+
+    @app.post("/api/exchange-requests/{request_id}")
+    @app.post("/api/transfer-requests/{request_id}")
+    @app.post("/api/rebooking-requests/{request_id}")
+    def update_exchange_by_action(
+        request_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        payload: dict[str, Any] | None = None,
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+    ) -> dict[str, Any]:
+        body = payload or {}
+        action = body.get("action") or body.get("status") or "withdraw"
+        # /api/exchange-requests/settle 与 /{request_id} 形态相同；在这里分流，
+        # 避免路由注册顺序把 settle 当成申请号。
+        if request_id in {"settle", "batch-settle", "batch_settle"} or action in {
+            "settle",
+            "batch-settle",
+            "batch_settle",
+        }:
+            return svc.settle_exchanges(body, idempotency_key=idempotency_key)
+        if action in {"withdraw", "withdrawn", "cancel", "cancelled"}:
+            return svc.withdraw_exchange_request(request_id, body)
+        from .errors import ValidationError
+
+        raise ValidationError(
+            "不支持的改签申请操作；可使用 action=withdraw", action=action
+        )
+
+    @app.get("/api/exchange-requests")
+    @app.get("/api/exchange_requests")
+    @app.get("/api/transfer-requests")
+    @app.get("/api/rebooking-requests")
+    @app.get("/api/admin/exchange-requests")
+    @app.get("/api/admin/exchange_requests")
+    def list_exchanges(
+        svc: Annotated[HallService, Depends(get_service)],
+        session_id: str | None = None,
+        status: str | None = None,
+        order_id: str | None = None,
+    ) -> dict[str, Any]:
+        return svc.list_exchange_requests(
+            session_id=session_id, status=status, order_id=order_id
+        )
+
+    @app.get("/api/exchange-requests/{request_id}")
+    @app.get("/api/exchange_requests/{request_id}")
+    @app.get("/api/transfer-requests/{request_id}")
+    @app.get("/api/admin/exchange-requests/{request_id}")
+    def get_exchange(
+        request_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.get_exchange_request(request_id)
+
+    @app.get("/api/admin/ticket-sessions/{session_id}/exchange-requests")
+    @app.get("/api/admin/ticket-sessions/{session_id}/exchange_requests")
+    @app.get("/api/admin/ticket-sessions/{session_id}/transfer-requests")
+    def list_session_exchanges(
+        session_id: str,
+        svc: Annotated[HallService, Depends(get_service)],
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        return svc.list_exchange_requests(session_id=session_id, status=status)
+
+    @app.post(
+        "/api/admin/ticket-sessions/{session_id}/exchange-requests",
+        status_code=201,
+    )
+    @app.post(
+        "/api/admin/ticket-sessions/{session_id}/exchange_requests",
+        status_code=201,
+    )
+    def create_session_exchange(
+        session_id: str,
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        # 路径中的 session_id 仅作资源归属提示；领域层以 order 当前场次为准。
+        return svc.create_exchange_request(None, payload)
+
+    @app.post("/api/admin/ticket-sessions/{session_id}/exchange/settle")
+    @app.post("/api/admin/ticket-sessions/{session_id}/exchanges/settle")
+    @app.post("/api/admin/ticket-sessions/{session_id}/exchange-settlements")
+    def settle_session_exchanges(
+        session_id: str,
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+    ) -> dict[str, Any]:
+        body = dict(payload)
+        body.setdefault("session_a_id", session_id)
+        return svc.settle_exchanges(body, idempotency_key=idempotency_key)
+
+    # -- 两场之间批量结算 --------------------------------------------------
+
+    def _settle(
+        payload: dict[str, Any],
+        svc: HallService,
+        idempotency_key: str | None,
+    ) -> dict[str, Any]:
+        return svc.settle_exchanges(payload, idempotency_key=idempotency_key)
+
+    @app.post("/api/exchanges/settle")
+    @app.post("/api/exchanges")
+    @app.post("/api/exchange/settle")
+    @app.post("/api/admin/exchanges/settle")
+    @app.post("/api/admin/exchanges")
+    @app.post("/api/admin/exchange/settle")
+    @app.post("/api/exchange-requests/settle")
+    @app.post("/api/exchange_requests/settle")
+    @app.post("/api/exchange-requests/batch-settle")
+    @app.post("/api/admin/exchange-requests/settle")
+    @app.post("/api/admin/exchange_requests/settle")
+    @app.post("/api/admin/exchange-requests/batch-settle")
+    @app.post("/api/transfer-requests/settle")
+    @app.post("/api/admin/transfer-requests/settle")
+    @app.post("/api/transfers/settle")
+    @app.post("/api/admin/transfers/settle")
+    @app.post("/api/rebookings/settle")
+    @app.post("/api/admin/rebookings/settle")
+    def settle_exchange_action(
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+    ) -> dict[str, Any]:
+        return _settle(payload, svc, idempotency_key)
+
+    @app.post("/api/exchange-settlements", status_code=201)
+    @app.post("/api/exchange-settlement", status_code=201)
+    @app.post("/api/exchange_settlements", status_code=201)
+    @app.post("/api/admin/exchange-settlements", status_code=201)
+    @app.post("/api/admin/exchanges/settlements", status_code=201)
+    @app.post("/api/transfer-settlements", status_code=201)
+    @app.post("/api/admin/transfer-settlements", status_code=201)
+    def create_exchange_settlement(
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+    ) -> dict[str, Any]:
+        return _settle(payload, svc, idempotency_key)
+
+    @app.put("/api/exchange-settlements/{request_id}")
+    @app.post("/api/exchange-settlements/{request_id}")
+    @app.put("/api/admin/exchange-settlements/{request_id}")
+    @app.post("/api/admin/exchange-settlements/{request_id}")
+    def put_exchange_settlement(
+        request_id: str,
+        payload: dict[str, Any],
+        svc: Annotated[HallService, Depends(get_service)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key")
+        ] = None,
+    ) -> dict[str, Any]:
+        body = dict(payload)
+        body["request_id"] = request_id
+        return _settle(body, svc, idempotency_key)
+
+    @app.get("/api/exchange-settlements/{key}")
+    @app.get("/api/exchanges/{key}")
+    @app.get("/api/exchange-settlement/{key}")
+    @app.get("/api/exchange_settlements/{key}")
+    @app.get("/api/admin/exchange-settlements/{key}")
+    @app.get("/api/admin/exchanges/{key}")
+    @app.get("/api/exchanges/settlements/{key}")
+    @app.get("/api/admin/exchanges/settlements/{key}")
+    @app.get("/api/transfer-settlements/{key}")
+    @app.get("/api/admin/transfer-settlements/{key}")
+    def get_settlement(
+        key: str,
+        svc: Annotated[HallService, Depends(get_service)],
+    ) -> dict[str, Any]:
+        return svc.get_exchange_settlement(key)
+
+    @app.get("/api/exchange-settlements")
+    @app.get("/api/admin/exchange-settlements")
+    def list_settlements(
+        svc: Annotated[HallService, Depends(get_service)],
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        return svc.list_exchange_settlements(session_id=session_id)
 
     # -- 代理 ------------------------------------------------------------
 

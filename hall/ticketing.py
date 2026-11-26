@@ -389,8 +389,9 @@ class TicketingMixin:
         }
 
     def _order_summary(self, row: sqlite3.Row) -> dict[str, Any]:
-        return {
+        data = {
             "order_id": row["order_id"],
+            "ticket_id": row["order_id"],
             "session_id": row["session_id"],
             "hold_id": row["hold_id"],
             "party_size": row["party_size"],
@@ -403,6 +404,26 @@ class TicketingMixin:
             "checkin_entrance": row["checkin_entrance"],
             "checkin_request_id": row["checkin_request_id"],
         }
+        # 改签血缘列由 db 迁移/新 schema 保证存在。
+        for key in (
+            "exchanged_at",
+            "exchanged_from_order_id",
+            "exchanged_to_order_id",
+            "exchange_root_order_id",
+            "origin_exchange_request_id",
+        ):
+            try:
+                data[key] = row[key]
+            except (IndexError, KeyError):
+                data[key] = None
+        data["exchanged"] = row["status"] == "exchanged"
+        if data.get("exchanged_to_order_id"):
+            data["new_order_id"] = data["exchanged_to_order_id"]
+            data["new_ticket_id"] = data["exchanged_to_order_id"]
+        if data.get("exchanged_from_order_id"):
+            data["previous_order_id"] = data["exchanged_from_order_id"]
+            data["previous_ticket_id"] = data["exchanged_from_order_id"]
+        return data
 
     # -- 场次与布局 --------------------------------------------------------
 
@@ -561,12 +582,25 @@ class TicketingMixin:
                 (session_id,),
             ).fetchall()
         ]
+        exchange_rows = c.execute(
+            """
+            SELECT * FROM exchange_request
+             WHERE from_session_id=? OR to_session_id=?
+             ORDER BY accept_seq, exchange_request_id
+            """,
+            (session_id, session_id),
+        ).fetchall()
+        exchange_requests = [
+            self._exchange_summary_with_state(c, row) for row in exchange_rows
+        ]
         return {
             **summary,
             "zones": self._zone_layout(c, session_id),
             "seats": list(seat_map.values()),
             "holds": holds,
             "orders": orders,
+            "exchange_requests": exchange_requests,
+            "transfer_requests": exchange_requests,
         }
 
     def _zone_layout(
@@ -871,7 +905,36 @@ class TicketingMixin:
 
     def get_order(self, order_id: str) -> dict[str, Any]:
         with self.db.read() as c:
-            return self._order_summary(self._get_order(c, order_id))
+            row = self._get_order(c, order_id)
+            data = self._order_summary(row)
+            if row["exchanged_to_order_id"]:
+                new_row = c.execute(
+                    "SELECT * FROM ticket_order WHERE order_id=?",
+                    (row["exchanged_to_order_id"],),
+                ).fetchone()
+                if new_row is not None:
+                    data["new_ticket"] = self._order_summary(new_row)
+                    data["exchanged_to"] = {
+                        "order_id": new_row["order_id"],
+                        "ticket_id": new_row["order_id"],
+                        "session_id": new_row["session_id"],
+                        "status": new_row["status"],
+                        "seats": json.loads(new_row["seats_json"]),
+                    }
+            if row["exchanged_from_order_id"]:
+                old_row = c.execute(
+                    "SELECT * FROM ticket_order WHERE order_id=?",
+                    (row["exchanged_from_order_id"],),
+                ).fetchone()
+                if old_row is not None:
+                    data["previous_ticket"] = {
+                        "order_id": old_row["order_id"],
+                        "ticket_id": old_row["order_id"],
+                        "session_id": old_row["session_id"],
+                        "status": old_row["status"],
+                        "seats": json.loads(old_row["seats_json"]),
+                    }
+            return data
 
     def list_orders(self, session_id: str) -> dict[str, Any]:
         with self.db.read() as c:
@@ -889,6 +952,13 @@ class TicketingMixin:
             order = self._get_order(c, order_id)
             if order["status"] == "cancelled":
                 return self._order_summary(order)
+            if order["status"] == "exchanged":
+                # 改签已经使旧票失效。这里做幂等 no-op：绝不按 hold/lineage
+                # 去删除“后续票”的 order_seat。调用方仍拿到旧票及新票链接。
+                data = self._order_summary(order)
+                data["cancel_ignored"] = True
+                data["reason"] = "ticket_already_exchanged"
+                return data
             if order["status"] == "checked_in":
                 raise Conflict("已验票订单不能取消", order_id=order_id)
             now_str = self._tnow_str()
@@ -899,6 +969,10 @@ class TicketingMixin:
                 "UPDATE ticket_order SET status='cancelled', cancelled_at=?"
                 " WHERE order_id=?",
                 (now_str, order_id),
+            )
+            # 原票取消后，其待处理改签申请在同一事务内失效。
+            self._invalidate_exchange_for_order(
+                c, order_id, "order_cancelled", now_str
             )
             return self._order_summary(self._get_order(c, order_id))
 
@@ -1054,6 +1128,10 @@ class TicketingMixin:
                     json.dumps(result, ensure_ascii=False),
                     order_id,
                 ),
+            )
+            # 原票先验票：待处理改签申请在同一事务内失效。
+            self._invalidate_exchange_for_order(
+                c, order_id, "order_checked_in", now_str
             )
             return json.loads(
                 c.execute(

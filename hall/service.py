@@ -57,6 +57,7 @@ from .errors import (
     Unauthorized,
     ValidationError,
 )
+from .exchange import ExchangeMixin
 from .ticketing import TicketingMixin
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$")
@@ -153,7 +154,7 @@ class _Reject(Exception):
 # ---------------------------------------------------------------------------
 
 
-class HallService(TicketingMixin):
+class HallService(ExchangeMixin, TicketingMixin):
     """空展馆起步：屏位与代理都通过展控接口显式注册。
 
     售票（场次/座位/保留/订单）通过 ``TicketingMixin`` 并入，共用同一数据库
